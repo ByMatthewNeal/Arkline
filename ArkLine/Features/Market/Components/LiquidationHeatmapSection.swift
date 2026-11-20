@@ -110,6 +110,106 @@ struct LiquidationHeatmapCanvas: View {
     }
 }
 
+// MARK: - Scrubbable heatmap (drag to read a price level)
+/// Wraps the heatmap canvas with a drag gesture: as the user drags a finger up
+/// and down, a crosshair follows and a pill shows the price at that level plus a
+/// relative "liquidation strength" bar. Strength is the modeled intensity for
+/// that price band aggregated across the time window, normalized to the strongest
+/// band (0–100%). It is a relative estimate, not a dollar amount.
+struct ScrubbableHeatmap: View {
+    let data: LiquidationHeatmapData
+    var showAxes: Bool = true
+
+    @State private var touchY: CGFloat? = nil
+
+    // Left padding the canvas reserves for the price axis when showAxes is on.
+    private let axisPad: CGFloat = 46
+
+    /// Aggregated intensity per price bin across all days, normalized 0...1.
+    private var binStrength: [Double] {
+        let grid = data.grid
+        let count = grid.count
+        guard count > 0 else { return [] }
+        var sums = [Double](repeating: 0, count: count)
+        for b in 0..<count { var s = 0.0; for v in grid[b] { s += Double(v) }; sums[b] = s }
+        let mx = sums.max() ?? 0
+        guard mx > 0 else { return sums }
+        return sums.map { $0 / mx }
+    }
+
+    var body: some View {
+        let strength = binStrength
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                LiquidationHeatmapCanvas(data: data, showAxes: showAxes)
+                if let ty = touchY {
+                    overlay(ty: ty, size: geo.size, strength: strength)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in touchY = min(max(0, v.location.y), geo.size.height) }
+                    .onEnded { _ in touchY = nil }
+            )
+        }
+    }
+
+    private let pillHalfWidth: CGFloat = 62
+
+    /// Crosshair line + readout pill for the current touch position. Plain
+    /// function (not a ViewBuilder) so the coordinate math is ordinary Swift.
+    private func overlay(ty: CGFloat, size: CGSize, strength: [Double]) -> some View {
+        let plotH = size.height
+        let leftInset: CGFloat = showAxes ? axisPad : 0
+        let valid = plotH > 0 && data.priceMax > data.priceMin
+        let frac = valid ? 1 - Double(ty / plotH) : 0
+        let price = data.priceMin + frac * (data.priceMax - data.priceMin)
+        let b = binIndex(for: price, count: strength.count)
+        let s = (b >= 0 && b < strength.count) ? strength[b] : 0
+        let below = price < data.currentPrice
+        let lineW = max(0, size.width - leftInset)
+        return ZStack(alignment: .topLeading) {
+            if valid {
+                Rectangle()
+                    .fill(Color.white.opacity(0.85))
+                    .frame(width: lineW, height: 1)
+                    .position(x: leftInset + lineW / 2, y: ty)
+                readoutPill(price: price, strength: s, below: below)
+                    .position(x: leftInset + 8 + pillHalfWidth, y: min(max(ty, 16), plotH - 16))
+            }
+        }
+    }
+
+    private func binIndex(for price: Double, count: Int) -> Int {
+        guard count > 0, data.priceMax > data.priceMin else { return -1 }
+        let f = (price - data.priceMin) / (data.priceMax - data.priceMin)
+        return min(count - 1, max(0, Int(f * Double(count))))
+    }
+
+    private func readoutPill(price: Double, strength: Double, below: Bool) -> some View {
+        let barColor = below
+            ? Color(red: 0.5, green: 0.69, blue: 1.0)
+            : Color(red: 1.0, green: 0.67, blue: 0.35)
+        return HStack(spacing: 6) {
+            Text(fmtK(price))
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundColor(.white)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.22)).frame(width: 44, height: 5)
+                Capsule().fill(barColor).frame(width: 44 * CGFloat(max(0, min(1, strength))), height: 5)
+            }
+            Text("\(Int((strength * 100).rounded()))%")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.85))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Color.black.opacity(0.72)))
+        .fixedSize()
+    }
+}
+
 // MARK: - Market Section (compact card)
 struct LiquidationHeatmapSection: View {
     var refreshId: UUID = UUID()
@@ -202,7 +302,7 @@ struct LiquidationHeatmapDetailView: View {
                     HStack { Spacer(); ProgressView().padding(.vertical, 60); Spacer() }
                 } else if let d = data {
                     ZStack(alignment: .topTrailing) {
-                        LiquidationHeatmapCanvas(data: d, showAxes: true)
+                        ScrubbableHeatmap(data: d, showAxes: true)
                             .frame(height: 300)
                         Button {
                             showExpanded = true
@@ -217,6 +317,11 @@ struct LiquidationHeatmapDetailView: View {
                         .accessibilityLabel("Expand heatmap")
                     }
                     .padding(.horizontal)
+
+                    Text("Drag across the heatmap to read the price and liquidation strength at any level.")
+                        .font(.system(size: 11))
+                        .foregroundColor(AppColors.textTertiary)
+                        .padding(.horizontal)
 
                     legend
 
@@ -333,7 +438,7 @@ struct LiquidationHeatmapFullscreen: View {
 
                 // Rotate a landscape-shaped canvas (swap width/height) 90° and
                 // center it so it fills the portrait screen sideways.
-                LiquidationHeatmapCanvas(data: data, showAxes: true)
+                ScrubbableHeatmap(data: data, showAxes: true)
                     .frame(width: geo.size.height, height: geo.size.width)
                     .rotationEffect(.degrees(90))
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
