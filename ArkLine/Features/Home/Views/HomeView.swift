@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// Identifiable wrapper so a QPS deep-link can present `QPSDetailView` for a
+/// specific coin via `.sheet(item:)`.
+private struct QPSDetailTarget: Identifiable {
+    let id = UUID()
+    let asset: String
+}
+
 struct HomeView: View {
     @State private var viewModel = HomeViewModel()
     @State private var showPortfolioPicker = false
@@ -10,6 +17,8 @@ struct HomeView: View {
     @State private var addPositionViewModel = PortfolioViewModel()
     @State private var navigationPath = NavigationPath()
     @State private var showDeckFromNotification = false
+    @State private var qpsDetailAsset: QPSDetailTarget?
+    @State private var showRotationDetail = false
     @EnvironmentObject var appState: AppState
     @Environment(\.scenePhase) private var scenePhase
 
@@ -149,11 +158,16 @@ struct HomeView: View {
                     }
                 }
                 .onChange(of: appState.pendingQPSAsset) { _, newValue in
-                    if newValue != nil {
+                    guard let newValue else { return }
+                    appState.pendingQPSAsset = nil
+                    if newValue == "scroll" {
+                        // Generic: just bring the signals widget into view.
                         withAnimation(.arkSpring) {
                             scrollProxy.scrollTo("widget_qpsSignals", anchor: .center)
                         }
-                        appState.pendingQPSAsset = nil
+                    } else {
+                        // Specific coin from a QPS-change push: open its signal detail.
+                        qpsDetailAsset = QPSDetailTarget(asset: newValue)
                     }
                 }
                 .onChange(of: appState.pendingHomeScrollTarget) { _, newValue in
@@ -298,6 +312,34 @@ struct HomeView: View {
                         viewModel: MarketDeckViewModel(deck: deck),
                         isAdmin: false
                     )
+                }
+            }
+            // QPS-change push: open the specific coin's signal detail.
+            .sheet(item: $qpsDetailAsset) { target in
+                NavigationStack {
+                    QPSDetailView(asset: target.asset)
+                }
+            }
+            // Rotation-signal push: open the rotation detail. Fetch the signal
+            // first if it hasn't loaded yet (e.g. cold start).
+            .onChange(of: appState.pendingShowRotation) { _, show in
+                guard show else { return }
+                appState.pendingShowRotation = false
+                if viewModel.rotationSignal != nil {
+                    showRotationDetail = true
+                } else {
+                    Task {
+                        let signal = await RotationSignalService.shared.fetchLatestSignal()
+                        viewModel.rotationSignal = signal
+                        if signal != nil { showRotationDetail = true }
+                    }
+                }
+            }
+            .sheet(isPresented: $showRotationDetail) {
+                if let signal = viewModel.rotationSignal {
+                    NavigationStack {
+                        RotationDetailView(signal: signal)
+                    }
                 }
             }
             .onAppear {

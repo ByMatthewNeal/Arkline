@@ -113,7 +113,22 @@ struct DCAListView: View {
             EditDCASheetView(reminder: reminder, viewModel: viewModel)
         }
         .onAppear {
-            Task { await viewModel.refresh() }
+            Task {
+                await viewModel.refresh()
+                openPendingReminderIfNeeded()
+            }
+        }
+    }
+
+    /// If a DCA-reminder push asked for a specific reminder, open its editor once
+    /// the list has loaded. Clears the pending id so it fires only once.
+    private func openPendingReminderIfNeeded() {
+        guard let rid = appState.pendingDCAReminderOpenId,
+              let uuid = UUID(uuidString: rid) else { return }
+        appState.pendingDCAReminderOpenId = nil
+        if let reminder = viewModel.reminders.first(where: { $0.id == uuid }) {
+            selectedTab = .reminders
+            viewModel.editingReminder = reminder
         }
     }
 

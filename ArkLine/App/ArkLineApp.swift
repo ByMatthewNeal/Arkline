@@ -63,12 +63,21 @@ struct ArkLineApp: App {
                     appState.shouldRefreshBriefing = true
                     appState.shouldExpandBriefing = true
                 }
-                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("QPSChangeNotificationTapped"))) { _ in
+                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("QPSChangeNotificationTapped"))) { notification in
                     appState.selectedTab = .home
-                    appState.pendingQPSAsset = "scroll"
+                    // Carry the specific coin so Home can open its signal detail;
+                    // fall back to "scroll" (generic scroll to the signals widget).
+                    let asset = notification.userInfo?["id"] as? String
+                    appState.pendingQPSAsset = (asset?.isEmpty == false) ? asset : "scroll"
                 }
-                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("DCANotificationTapped"))) { _ in
+                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("DCANotificationTapped"))) { notification in
                     appState.selectedTab = .profile
+                    // "open" triggers Profile to push the DCA list; the specific
+                    // reminder id (if any) is picked up by the list to open it.
+                    let reminderId = notification.userInfo?["id"] as? String
+                    if let rid = reminderId, !rid.isEmpty, rid != "open" {
+                        appState.pendingDCAReminderOpenId = rid
+                    }
                     appState.pendingDCAReminderId = "open"
                 }
                 .onReceive(NotificationCenter.default.publisher(for: Notification.Name("ModelPortfolioNotificationTapped"))) { notification in
@@ -86,6 +95,10 @@ struct ArkLineApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: Notification.Name("FeatureRequestNotificationTapped"))) { _ in
                     appState.selectedTab = .profile
                     appState.pendingOpenFeatureBacklog = true
+                }
+                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("RotationSignalNotificationTapped"))) { _ in
+                    appState.selectedTab = .home
+                    appState.pendingShowRotation = true
                 }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -128,13 +141,14 @@ struct ArkLineApp: App {
     /// `.onReceive` subscribers are mounted. Ignores a stale pending result.
     /// Types whose tap handler lives at the app root (ContentView `.onReceive`),
     /// so a mounted subscriber always exists — safe to deliver via a posted event.
-    /// swing_signal / broadcast / rotation_signal are handled by view-local
-    /// subscribers, so their cold-start path stays with `pendingNotificationResult`
-    /// (consumed by those views) — the replay leaves them alone to avoid a regress.
+    /// swing_signal / broadcast are handled by view-local subscribers, so their
+    /// cold-start path stays with `pendingNotificationResult` (consumed by those
+    /// views) — the replay leaves them alone to avoid a regress. rotation_signal
+    /// is root-handled (Home opens the rotation detail), so it is replayed here.
     private static let rootHandledNotificationTypes: Set<String> = [
         "briefing", "daily_digest", "qps_change", "dca_reminder",
         "model_portfolio", "sentiment_regime", "market_deck",
-        "feature_request"
+        "feature_request", "rotation_signal"
     ]
 
     @MainActor
@@ -150,7 +164,7 @@ struct ArkLineApp: App {
         }
 
         // Only replay root-handled types. Leave view-local ones (swing_signal,
-        // broadcast, rotation_signal) for their own consumers to pick up.
+        // broadcast) for their own consumers to pick up.
         guard Self.rootHandledNotificationTypes.contains(pending.type) else { return }
 
         service.pendingNotificationResult = nil
@@ -417,6 +431,10 @@ class AppState: ObservableObject {
     /// trail deep-links to land the user on the widget a lesson references.
     @Published var pendingHomeScrollTarget: String?
     @Published var pendingDCAReminderId: String?
+    /// Specific DCA reminder id to open once the DCA list is shown (set by a
+    /// DCA-reminder push). Consumed and cleared by DCAListView, separately from
+    /// the `pendingDCAReminderId` navigation trigger that Profile clears.
+    @Published var pendingDCAReminderOpenId: String?
     /// Set by the Pilot's Checklist "notifications" step, Profile pushes the
     /// notification settings screen and clears it.
     @Published var pendingOpenNotificationSettings = false
@@ -435,6 +453,9 @@ class AppState: ObservableObject {
     @Published var shouldExpandBriefing = false
     @Published var shouldRefreshBriefing = false
     @Published var pendingSentimentRegime = false
+    /// Set when a rotation-signal push is tapped. Home opens the rotation detail
+    /// (using the loaded rotation signal) and clears it.
+    @Published var pendingShowRotation = false
 
     // Unread broadcast badge count for Insights tab
     @Published var insightsUnreadCount: Int = 0
