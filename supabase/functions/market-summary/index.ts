@@ -57,7 +57,7 @@ Deno.serve(async (req) => {
   const estOffsetMs = ((now.getUTCHours() - estHour + 24) % 24) * 3600000
   const estWeekday = new Date(now.getTime() - estOffsetMs).getUTCDay()
   const isWeekend = estWeekday === 0 || estWeekday === 6
-  const slot = (isCron && typeof payload.slot === "string") ? payload.slot : (isWeekend ? "weekend" : estHour >= 17 ? "evening" : "morning")
+  const slot = (isCron && typeof payload.slot === "string") ? payload.slot : (estHour >= 20 ? "evening" : "morning")
   const todayUTC = now.toISOString().split("T")[0]
 
   console.log(`Slot: ${slot}, EST hour: ${estHour}, date: ${todayUTC}, cron: ${isCron}`)
@@ -675,8 +675,71 @@ Deno.serve(async (req) => {
     }
   }
 
+  // --- Breadth & Market Participation (equity breadth, Zweig thrust, crypto breadth) ---
+  try {
+    const breadthLines: string[] = []
+
+    // US equity breadth (% above 50/200-DMA, 52wk highs/lows, A/D line)
+    const { data: ebRows } = await supabase
+      .from("equity_breadth_daily")
+      .select("breadth_date,pct_above_50dma,pct_above_200dma,new_highs_52w,new_lows_52w,advancers,decliners,ad_line,ready_50,ready_200,ready_52w")
+      .order("breadth_date", { ascending: false })
+      .limit(1)
+    const eb = ebRows?.[0]
+    if (eb) {
+      const parts: string[] = []
+      if (eb.ready_50 && eb.pct_above_50dma != null) parts.push(`${Number(eb.pct_above_50dma).toFixed(0)}% of stocks above 50-day avg`)
+      if (eb.ready_200 && eb.pct_above_200dma != null) parts.push(`${Number(eb.pct_above_200dma).toFixed(0)}% above 200-day avg`)
+      if (eb.ready_52w && eb.new_highs_52w != null && eb.new_lows_52w != null) parts.push(`52wk highs/lows: ${eb.new_highs_52w}/${eb.new_lows_52w}`)
+      if (eb.advancers != null && eb.decliners != null) parts.push(`advancers/decliners today: ${eb.advancers}/${eb.decliners}`)
+      if (parts.length) {
+        breadthLines.push(`US equity breadth: ${parts.join(" | ")}`)
+      } else {
+        breadthLines.push(`US equity breadth: history still building — only partial reads available`)
+      }
+    }
+
+    // Zweig Breadth Thrust — only surface when it's not idle (armed/washout/fired)
+    const { data: zwRows } = await supabase
+      .from("zweig_breadth_daily")
+      .select("breadth_date,ema10,state,setup_deadline,triggered")
+      .order("breadth_date", { ascending: false })
+      .limit(1)
+    const zw = zwRows?.[0]
+    if (zw && zw.state && zw.state !== "idle") {
+      const ema = zw.ema10 != null ? Number(zw.ema10).toFixed(3) : "n/a"
+      if (zw.state === "triggered") {
+        breadthLines.push(`Zweig Breadth Thrust: FIRED (10-day breadth EMA ${ema}) — a rare, historically bullish US-equity breadth signal. This is a notable event; call it out prominently.`)
+      } else if (zw.state === "armed") {
+        breadthLines.push(`Zweig Breadth Thrust: ARMED (10-day breadth EMA ${ema}${zw.setup_deadline ? `, needs 0.615 by ${zw.setup_deadline}` : ""}) — a potential thrust is setting up in US equities.`)
+      } else if (zw.state === "oversold") {
+        breadthLines.push(`Zweig Breadth Thrust: WASHOUT (10-day breadth EMA ${ema}) — US-equity selling is exhausting; a setup may be forming.`)
+      }
+    }
+
+    // Crypto breadth (% of tracked tokens in uptrend)
+    const { data: cbRows } = await supabase
+      .from("market_breadth")
+      .select("breadth_pct,trending_tokens,total_tokens,trend,crossover")
+      .order("signal_date", { ascending: false })
+      .limit(1)
+    const cb = cbRows?.[0]
+    if (cb && cb.breadth_pct != null) {
+      let line = `Crypto breadth: ${Number(cb.breadth_pct).toFixed(1)}% of tokens in uptrend (${cb.trending_tokens}/${cb.total_tokens})`
+      if (cb.trend) line += `, trend ${cb.trend}`
+      if (cb.crossover) line += `, ${cb.crossover} crossover`
+      breadthLines.push(line)
+    }
+
+    if (breadthLines.length) {
+      sections.push(`BREADTH & PARTICIPATION:\n${breadthLines.join("\n")}`)
+    }
+  } catch (err) {
+    console.error("Failed to fetch breadth data:", err instanceof Error ? err.message : String(err))
+  }
+
   const marketContext = sections.join("\n\n")
-  const timeLabel = slot === "weekend" ? "weekend" : slot === "morning" ? "morning" : "evening"
+  const timeLabel = slot === "morning" ? "morning" : "evening"
   const sessionContext = payload.marketSession ? `Current market session: ${payload.marketSession}.` : ""
   console.log(`Market context for Claude (${timeLabel}):\n${marketContext}`)
 
@@ -724,17 +787,20 @@ Deno.serve(async (req) => {
     const dayName = dayNames[estWeekday]
 
     const morningInstructions = isFriday
-      ? `This is the FRIDAY MORNING briefing. Frame it as the final trading day of the week: what happened overnight, what futures signal for today's open, and what needs to happen today to close the week strong or weak. Reference this being the last session before the weekend.`
-      : `This is the ${dayName.toUpperCase()} MORNING briefing (delivered 30 minutes after the US open). You have early session data — compare how overnight/pre-market action in Asia and Europe set the stage vs how the US open is actually playing out. Are US markets confirming or diverging from overnight moves? Cover what happened overnight, how the US opened, any early session momentum or reversals, and key events still ahead today. Be concrete about what's happening right now — not vague generalizations.`
+      ? `This is the FRIDAY MORNING briefing (7:00 AM ET — pre-market). Frame it as the final trading day of the week: what happened overnight in crypto and global markets, what futures signal for today's open, and what needs to happen today to close the week strong or weak. Reference this being the last regular session before the weekend, but note that crypto and extended equity trading continue.`
+      : `This is the ${dayName.toUpperCase()} MORNING briefing (7:00 AM ET — pre-market, 2.5 hours before the US open). Lead with overnight crypto action and 24h moves since last night's briefing. Then cover what Asian and European sessions did, pre-market futures positioning, any significant overnight data or news, and what to watch when the US market opens at 9:30 AM ET. Set up the day for the reader — this is their first look at the market, so give them the overnight context they missed while sleeping.`
 
     const eveningInstructions = isFriday
-      ? `This is the FRIDAY EVENING briefing — the weekly wrap-up. Review how today AND the full week played out. Use the WEEKLY PERFORMANCE data to give a clear picture of how markets moved Monday through Friday. Highlight the week's biggest winners, losers, and key turning points. Summarize what changed in positioning, macro regime, or sentiment over the week. End with what to watch over the weekend and heading into next week.`
-      : `This is the ${dayName.toUpperCase()} EVENING briefing. Focus specifically on how TODAY played out: what moved and why, how economic data releases landed (beats/misses), and what changed from this morning. Be specific to today's price action — don't recap yesterday or generalize. End with what to watch heading into tomorrow.`
+      ? `This is the FRIDAY EVENING briefing (9:00 PM ET — after the week's extended trading session). Review how today AND the full week played out. Use the WEEKLY PERFORMANCE data to give a clear picture of how markets moved Monday through Friday. Highlight the week's biggest winners, losers, and key turning points. Summarize what changed in positioning, macro regime, or sentiment over the week. End with what to watch over the weekend (crypto trades on) and heading into next week.`
+      : `This is the ${dayName.toUpperCase()} EVENING briefing (9:00 PM ET — after extended trading hours wind down). Cover the full day: regular session action (9:30 AM–4 PM), how economic data releases landed, and how extended hours (4–8 PM) played out. What drove the moves? What changed from this morning's setup? Note any significant crypto moves across the day since markets never close there. End with the overnight setup — what to watch heading into tomorrow morning.`
 
     const weekendDayName = now.toLocaleDateString("en-US", { weekday: "long", timeZone: "America/New_York" })
     const isSunday = estWeekday === 0
-    const weekendInstructions = `This is the ${weekendDayName.toUpperCase()} briefing. Traditional markets are closed — focus entirely on crypto. Cover today's crypto price action, funding rates, momentum patterns, and any macro news that dropped. Keep it shorter and more casual than weekday briefings. If there are notable moves, highlight them. ${weekendDayName === "Saturday" ? "Frame the end with what to watch tomorrow and heading into Monday." : "Frame the end with a brief look ahead to Monday's open."} IMPORTANT: Say "today" when referring to the current day, not "over the weekend" — the weekend is still in progress.`
-    const slotInstructions = slot === "weekend" ? weekendInstructions : slot === "morning" ? morningInstructions : eveningInstructions
+    const weekendMorningInstructions = `This is the ${weekendDayName.toUpperCase()} MORNING briefing (7:00 AM ET). Crypto is the only market trading live — lead with overnight crypto action: BTC, ETH, SOL moves, funding rates, any notable liquidation events or momentum shifts. Frame equities and macro as the week-that-was context: where they closed Friday, the standing of US equity breadth and any Zweig thrust if present, and macro events set up for next week. Keep it shorter and more casual than weekday briefings. ${weekendDayName === "Saturday" ? "End with what to watch for the rest of Saturday and Sunday." : "End with a brief look ahead to Monday's open and what the overnight session will tell us."} IMPORTANT: Say "today" not "over the weekend." Be clear that equity prices are from the Friday close, not live.`
+    const weekendEveningInstructions = `This is the ${weekendDayName.toUpperCase()} EVENING briefing (9:00 PM ET). Cover what crypto did today — the full day's price action, funding rates, any notable moves or reversals since this morning's briefing. Still frame the whole market: equities are closed, so treat them as context (Friday close, breadth standing, any Zweig thrust). Note any macro or geopolitical news that dropped over the weekend. ${weekendDayName === "Saturday" ? "End with what to watch Sunday and heading into Monday's open." : "End with the Monday morning setup — futures, any overnight catalysts, and what to watch at the 9:30 open."} IMPORTANT: Say "today" not "over the weekend." Be clear that equity prices are from the Friday close, not live.`
+    const slotInstructions = isWeekend
+      ? (slot === "morning" ? weekendMorningInstructions : weekendEveningInstructions)
+      : (slot === "morning" ? morningInstructions : eveningInstructions)
 
     const claudeResponse = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -745,9 +811,9 @@ Deno.serve(async (req) => {
       },
       body: JSON.stringify({
         model: "claude-haiku-4-5-20251001",
-        max_tokens: slot === "weekend" ? (isSunday ? 800 : 600) : (isFriday && slot === "evening") ? 1800 : 1200,
-        system: slot === "weekend"
-          ? `You are writing a short weekend crypto update for ArkLine. Concise and casual — every sentence must earn its place.
+        max_tokens: isWeekend ? (isSunday ? 800 : 600) : (isFriday && slot === "evening") ? 1800 : 1200,
+        system: isWeekend
+          ? `You are writing a short weekend market update for ArkLine, an app that tracks BOTH crypto and equity markets. Crypto trades through the weekend so it's the live core, but the briefing should still speak to the whole market — equities and macro as week-that-was and week-ahead context, not ignored. Concise and casual — every sentence must earn its place.
 
 ${slotInstructions}
 
@@ -763,19 +829,19 @@ One plain-English sentence under 100 characters that a non-expert grasps at a gl
 One sentence. Weekend crypto stance aligned with Macro Regime / Crypto Positioning if present.
 
 ## Weekend Pulse
-2-3 sentences on today's crypto action — BTC, ETH, SOL movement, any notable funding rate shifts or liquidation events. Mention Fear & Greed if available. Traditional markets are closed — skip equities. Say "today" not "over the weekend."
+2-3 sentences, crypto-led since it's the only live market — BTC, ETH, SOL movement, any notable funding rate shifts or liquidation events. Mention Fear & Greed if available. You may add one clause on the broader market backdrop (how equities closed the week, US equity breadth or a Zweig thrust if present, or macro set up for next week) to keep it whole-market — but make clear equities are closed and any equity figures are the Friday close. Say "today" not "over the weekend."
 
 ## Technical
 1-2 sentences on BTC technicals if data is available — trend, key levels, derivatives. Mention nearest Fib support/resistance naturally (no strength scores). If DERIVATIVES & FLOWS is present, you can note the spot-vs-derivatives regime or the nearest liquidation magnet when it matters. Skip entirely if no TA data.
 
 ## Week Ahead
-1 sentence previewing Monday — upcoming events or levels to watch.
+1-2 sentences previewing Monday across the whole market — the key macro/economic events, equity and crypto levels to watch, and the Zweig/breadth standing if it's in play.
 ${isSunday ? `
 ## Mindset
 2 sentences of investor mentorship tied to the current market environment. Speak directly ("you/your"). Draw from Buffett, Munger, Dalio, Howard Marks, Naval, Stoic philosophy — but make it feel personal, not textbook. Rotate themes weekly. End with one attributed quote that feels earned by the context above it.` : ""}
 
 Rules:
-- Focus on crypto — traditional markets are closed
+- Crypto leads (it's the only live market), but keep a whole-market lens — equities/macro as week-that-was and week-ahead context, with equity figures understood as the Friday close
 - Say "today" not "over the weekend" — the weekend is still in progress
 - Never give investment advice or say "buy" / "sell"
 - Keep total length under ${isSunday ? "270" : "200"} words
@@ -802,7 +868,7 @@ One plain-English sentence under 100 characters that a non-expert grasps at a gl
 2-3 sentences. The day's story across crypto and equities, favored market first and deepest — what moved and why. Weave in any notable credit or risk appetite shifts if relevant. Cover BTC/ETH/SOL and index/sector action as the rotation warrants.
 
 ## Macro
-2-3 sentences. If RECENTLY RELEASED DATA is present, LEAD with it — name the specific release (e.g. Core PPI, CPI, jobless claims), whether it beat or missed forecast, and how markets reacted. Include prints that landed in the pre-market hours before this briefing, not just at the open. Then, if UPCOMING DATA is present, flag the most important release(s) still ahead today or tomorrow and why they matter. Add liquidity trend, VIX/DXY only if notable. Do not claim "no data" when releases are listed above.
+2-3 sentences. If RECENTLY RELEASED DATA is present, LEAD with it — name the specific release (e.g. Core PPI, CPI, jobless claims), whether it beat or missed forecast, and how markets reacted. Include prints that landed in the pre-market hours before this briefing, not just at the open. Then, if UPCOMING DATA is present, flag the most important release(s) still ahead today or tomorrow and why they matter. Add liquidity trend, VIX/DXY only if notable. If BREADTH & PARTICIPATION is present, work in the whole-market participation read — how broad US equities are (% of stocks above their 50/200-day averages, new highs vs lows, advancers/decliners) alongside crypto breadth — so the briefing reflects the market as a whole, not just the indexes. If a Zweig Breadth Thrust is ARMED or FIRED, flag it prominently; a FIRED thrust is a rare, historically bullish US-equity signal and should lead this section (or the TLDR) the day it happens. Do not claim "no data" when releases are listed above.
 
 ## Technical
 2-3 sentences. BTC trend, nearest Fib support/resistance, derivatives if notable. If DERIVATIVES & FLOWS is present, work in what it signals — the spot-vs-derivatives regime (is the move spot led or leverage led), notable funding or open-interest shifts, and the nearest liquidation magnets above/below price — but only when it adds something.
@@ -919,7 +985,7 @@ ${feedbackBlock}`,
       pushBody = pushBody.slice(0, 137).replace(/\s+\S*$/, "").trim() + "..."
     }
 
-    const slotLabel = slot === "weekend" ? "Weekend Pulse" : slot === "morning" ? "Morning Intel" : "Close & Context"
+    const slotLabel = slot === "morning" ? "Morning Intel" : "Evening Wrap"
     const cronSecret = Deno.env.get("CRON_SECRET") ?? ""
 
     // Send push notification to all users
