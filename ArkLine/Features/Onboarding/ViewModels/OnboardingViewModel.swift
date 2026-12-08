@@ -317,17 +317,24 @@ class OnboardingViewModel {
     /// via a comp, a prior web (Stripe) purchase, or a restored Apple purchase —
     /// in which case we skip the paywall. Checks the fast local RevenueCat
     /// entitlement first, then the authoritative server RPC.
+    ///
+    /// Returns `true` on network error — better to let a paying user through
+    /// than to strand them on the paywall because Supabase was briefly slow.
     func hasActiveAccess(userId: UUID) async -> Bool {
         if RevenueCatService.shared.isPro { return true }
         do {
-            let subscribed: Bool = try await SupabaseManager.shared.database
-                .rpc("is_user_subscribed", params: ["check_user_id": userId.uuidString])
-                .execute()
-                .value
+            let subscribed: Bool = try await withAsyncTimeout(seconds: 10) {
+                try await SupabaseManager.shared.database
+                    .rpc("is_user_subscribed", params: ["check_user_id": userId.uuidString])
+                    .execute()
+                    .value
+            }
             return subscribed
         } catch {
             logError("is_user_subscribed check failed: \(error)", category: .network)
-            return false
+            // Fail open: a brief network issue shouldn't strand a paying user
+            // on the paywall. Access will be re-validated on next app launch.
+            return true
         }
     }
 

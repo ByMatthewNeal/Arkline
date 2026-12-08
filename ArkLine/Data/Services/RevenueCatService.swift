@@ -79,18 +79,35 @@ final class RevenueCatService {
     /// Link the current RevenueCat user to a Supabase user id. Call this right
     /// after Supabase authentication succeeds, so RevenueCat's `appUserID`
     /// matches the user_id that our webhook will write into `subscriptions`.
-    func logIn(userId: UUID) async {
+    ///
+    /// Returns `true` on success. Retries up to 3 times with exponential
+    /// back-off before giving up. Callers that gate IAP purchases (e.g.
+    /// PaywallStepView) should check the result — an IAP completed before
+    /// logIn succeeds will attribute to an anonymous RevenueCat user and be
+    /// dropped by the webhook.
+    @discardableResult
+    func logIn(userId: UUID) async -> Bool {
         guard hasConfigured else {
             logError("RevenueCat.logIn called before configure()", category: .auth)
-            return
+            return false
         }
-        do {
-            let (info, _) = try await Purchases.shared.logIn(userId.uuidString)
-            self.customerInfo = info
-            postSubscriptionStatusChanged()
-        } catch {
-            logError(error, context: "RevenueCat logIn", category: .auth)
+        let maxAttempts = 3
+        for attempt in 1...maxAttempts {
+            do {
+                let (info, _) = try await Purchases.shared.logIn(userId.uuidString)
+                self.customerInfo = info
+                postSubscriptionStatusChanged()
+                return true
+            } catch {
+                if attempt < maxAttempts {
+                    // Exponential back-off: 1s, 2s before final failure
+                    try? await Task.sleep(for: .seconds(Double(attempt)))
+                } else {
+                    logError(error, context: "RevenueCat logIn (attempt \(attempt)/\(maxAttempts))", category: .auth)
+                }
+            }
         }
+        return false
     }
 
     /// Sign out from RevenueCat. Call from `AppState.signOut()` so the next

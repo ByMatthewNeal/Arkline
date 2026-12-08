@@ -57,7 +57,24 @@ struct ArkPaywallSheet: View {
             }
         }
         .task {
-            offering = await RevenueCatService.shared.paywallOffering(foundingMember: isFoundingMember)
+            // 10-second timeout — if RevenueCat is unreachable, fall back to
+            // RevenueCatUI's default PaywallView (uses the current offering
+            // cached on-device) so the paywall is never stuck on a spinner.
+            do {
+                offering = try await withThrowingTaskGroup(of: Offering?.self) { group in
+                    group.addTask {
+                        await RevenueCatService.shared.paywallOffering(foundingMember: isFoundingMember)
+                    }
+                    group.addTask {
+                        try await Task.sleep(for: .seconds(10))
+                        throw CancellationError()
+                    }
+                    defer { group.cancelAll() }
+                    return try await group.next()!
+                }
+            } catch {
+                offering = nil  // fall back to default PaywallView below
+            }
             didResolveOffering = true
         }
     }

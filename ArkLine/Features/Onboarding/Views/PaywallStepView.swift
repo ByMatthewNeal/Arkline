@@ -20,6 +20,7 @@ struct PaywallStepView: View {
 
     @State private var isChecking = true
     @State private var showPaywall = false
+    @State private var showLoginError = false
 
     var body: some View {
         ZStack {
@@ -28,6 +29,44 @@ struct PaywallStepView: View {
             if isChecking {
                 ProgressView()
                     .controlSize(.large)
+            } else if showLoginError {
+                // RevenueCat logIn failed after retries — purchasing now would
+                // attribute to an anonymous user and be dropped by our webhook.
+                // Ask the user to try again rather than silently orphaning a purchase.
+                VStack(spacing: ArkSpacing.lg) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 44))
+                        .foregroundColor(AppColors.textSecondary)
+
+                    VStack(spacing: ArkSpacing.xs) {
+                        Text("Connection Issue")
+                            .font(AppFonts.title24)
+                            .foregroundColor(AppColors.textPrimary(colorScheme))
+                        Text("We couldn't verify your account. Please check your connection and try again.")
+                            .font(AppFonts.body14)
+                            .foregroundColor(AppColors.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, ArkSpacing.xl)
+
+                    PrimaryButton(
+                        title: "Try Again",
+                        action: {
+                            isChecking = true
+                            showLoginError = false
+                            Task { await evaluateAccess() }
+                        },
+                        icon: "arrow.clockwise"
+                    )
+                    .padding(.horizontal, ArkSpacing.xl)
+
+                    Button("Back") {
+                        viewModel.isMovingForward = false
+                        viewModel.currentStep = .welcome
+                    }
+                    .font(AppFonts.body14Medium)
+                    .foregroundColor(AppColors.textSecondary)
+                }
             } else {
                 // Shown if the user dismissed the paywall without buying — they
                 // can reopen it or go back. They cannot proceed without access.
@@ -106,17 +145,25 @@ struct PaywallStepView: View {
             return
         }
 
-        // FREE PHASE: Arkline is free for everyone right now, so there is no
-        // purchase to make here. We still link RevenueCat to the Supabase UUID so
-        // IAP attribution stays wired for when paid access returns, then pass
-        // straight through to the profile steps. To re-enable the paywall, restore
-        // the hasActiveAccess branch below.
-        await RevenueCatService.shared.logIn(userId: userId)
-        viewModel.nextStep()
-        // if await viewModel.hasActiveAccess(userId: userId) {
-        //     viewModel.nextStep()   // already comped / subscribed — skip the paywall
-        // } else {
-        //     showPaywall = true
-        // }
+        // PAID PHASE: link RevenueCat to the Supabase UUID (so an IAP purchase
+        // attributes to the right account), then gate. Users who already have
+        // access — a comp, a prior web/Stripe purchase, a restored Apple purchase,
+        // or a founding member within the grace window — skip straight through;
+        // everyone else is shown the paywall.
+        //
+        // logIn MUST succeed before showing the paywall. An IAP purchase made
+        // while appUserID is unset attributes to an anonymous RevenueCat user
+        // and is dropped by the webhook — the user pays Apple and gets nothing.
+        let loginSucceeded = await RevenueCatService.shared.logIn(userId: userId)
+        guard loginSucceeded else {
+            showLoginError = true
+            return
+        }
+
+        if await viewModel.hasActiveAccess(userId: userId) {
+            viewModel.nextStep()   // already comped / subscribed — skip the paywall
+        } else {
+            showPaywall = true
+        }
     }
 }

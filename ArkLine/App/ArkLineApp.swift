@@ -368,7 +368,7 @@ class AppState: ObservableObject {
     // is treated as Pro (the current free-for-all behavior). At relaunch, once
     // gating, teasers, the paywall, and products are all in place, flip this to
     // true and `isPro` starts reflecting the real subscription.
-    private let paidModeEnabled = false
+    private let paidModeEnabled = true
 
     // Authoritative subscription state, backed by the Supabase `is_user_subscribed`
     // RPC, with RevenueCat's local entitlement as a fast positive signal. Kept
@@ -410,13 +410,16 @@ class AppState: ObservableObject {
             return
         }
         do {
-            let subscribed: Bool = try await SupabaseManager.shared.database
-                .rpc("is_user_subscribed", params: ["check_user_id": userId.uuidString])
-                .execute()
-                .value
+            let subscribed: Bool = try await withAsyncTimeout(seconds: 10) {
+                try await SupabaseManager.shared.database
+                    .rpc("is_user_subscribed", params: ["check_user_id": userId.uuidString])
+                    .execute()
+                    .value
+            }
             subscriptionActive = subscribed
         } catch {
             logError("is_user_subscribed check failed: \(error.localizedDescription)", category: .network)
+            // Keep stale state on error — better than locking out a paying user
         }
     }
 
@@ -582,6 +585,21 @@ class AppState: ObservableObject {
                 UserDefaults.standard.set(true, forKey: stockRiskIntroFlag)
             }
 
+            // One-time introduction of the Metals Risk Levels widget (gold/silver/
+            // platinum/copper), placed right after Stock Risk Levels so the three
+            // risk sections sit together.
+            let metalRiskIntroFlag = "arkline_did_introduce_metal_risk_widget"
+            if !UserDefaults.standard.bool(forKey: metalRiskIntroFlag) {
+                config.setWidgetEnabled(.metalRiskLevel, enabled: true)
+                config.widgetOrder.removeAll { $0 == .metalRiskLevel }
+                if let stockIdx = config.widgetOrder.firstIndex(of: .stockRiskLevel) {
+                    config.widgetOrder.insert(.metalRiskLevel, at: stockIdx + 1)
+                } else {
+                    config.widgetOrder.append(.metalRiskLevel)
+                }
+                UserDefaults.standard.set(true, forKey: metalRiskIntroFlag)
+            }
+
             // One-time introduction of the Learn card (rotating Resources article)
             // at the tail of Home, same flag-guarded pattern.
             let learnIntroFlag = "arkline_did_introduce_learn_card_widget"
@@ -654,6 +672,79 @@ class AppState: ObservableObject {
                     }
                 }
             }
+
+            // One-time reorder of the Macro trio so existing users get
+            // Cost of Living → Cycle Scorecard → Event Reactions (the generic
+            // migration above appended the new ones to the tail). Clusters the
+            // three at the position of the earliest of them, leaving everything
+            // else in place.
+            let macroOrderFlag = "arkline_did_reorder_macro_trio_v1"
+            if !UserDefaults.standard.bool(forKey: macroOrderFlag) {
+                let trio: [MarketWidgetType] = [.costOfLiving, .cycleScorecard, .eventReactions]
+                let anchor = trio.compactMap { config.widgetOrder.firstIndex(of: $0) }.min()
+                config.widgetOrder.removeAll { trio.contains($0) }
+                let insertAt = min(anchor ?? 0, config.widgetOrder.count)
+                config.widgetOrder.insert(contentsOf: trio, at: insertAt)
+                UserDefaults.standard.set(true, forKey: macroOrderFlag)
+            }
+
+            // One-time placement of the new Metals Risk Levels macro widget right
+            // after Event Reactions (the generic migration appends it to the tail).
+            let metalMacroFlag = "arkline_did_place_metal_risk_macro_v1"
+            if !UserDefaults.standard.bool(forKey: metalMacroFlag) {
+                config.enabledWidgets.insert(.metalRiskLevels)
+                config.widgetOrder.removeAll { $0 == .metalRiskLevels }
+                if let anchor = config.widgetOrder.firstIndex(of: .eventReactions) {
+                    config.widgetOrder.insert(.metalRiskLevels, at: anchor + 1)
+                } else {
+                    config.widgetOrder.append(.metalRiskLevels)
+                }
+                UserDefaults.standard.set(true, forKey: metalMacroFlag)
+            }
+
+            // One-time placement of the Zweig Breadth Thrust macro widget, right
+            // after Cycle Scorecard (its home in the Macro zone).
+            let zweigMacroFlag = "arkline_did_place_zweig_breadth_v1"
+            if !UserDefaults.standard.bool(forKey: zweigMacroFlag) {
+                config.enabledWidgets.insert(.zweigBreadth)
+                config.widgetOrder.removeAll { $0 == .zweigBreadth }
+                if let anchor = config.widgetOrder.firstIndex(of: .cycleScorecard) {
+                    config.widgetOrder.insert(.zweigBreadth, at: anchor + 1)
+                } else {
+                    config.widgetOrder.append(.zweigBreadth)
+                }
+                UserDefaults.standard.set(true, forKey: zweigMacroFlag)
+            }
+
+            // One-time placement of the Equity Breadth macro widget, right after
+            // the Zweig Breadth card (its home in the Macro zone).
+            let equityBreadthFlag = "arkline_did_place_equity_breadth_v1"
+            if !UserDefaults.standard.bool(forKey: equityBreadthFlag) {
+                config.enabledWidgets.insert(.equityBreadth)
+                config.widgetOrder.removeAll { $0 == .equityBreadth }
+                if let anchor = config.widgetOrder.firstIndex(of: .zweigBreadth) {
+                    config.widgetOrder.insert(.equityBreadth, at: anchor + 1)
+                } else {
+                    config.widgetOrder.append(.equityBreadth)
+                }
+                UserDefaults.standard.set(true, forKey: equityBreadthFlag)
+            }
+
+            // One-time move of Crypto Breadth (formerly "Market Breadth") into the
+            // Macro zone, enabled and placed right after Equity Breadth so the two
+            // breadth reads sit together.
+            let cryptoBreadthFlag = "arkline_did_place_crypto_breadth_v1"
+            if !UserDefaults.standard.bool(forKey: cryptoBreadthFlag) {
+                config.enabledWidgets.insert(.marketBreadth)
+                config.widgetOrder.removeAll { $0 == .marketBreadth }
+                if let anchor = config.widgetOrder.firstIndex(of: .equityBreadth) {
+                    config.widgetOrder.insert(.marketBreadth, at: anchor + 1)
+                } else {
+                    config.widgetOrder.append(.marketBreadth)
+                }
+                UserDefaults.standard.set(true, forKey: cryptoBreadthFlag)
+            }
+
             marketWidgetConfiguration = config
             setMarketWidgetConfiguration(config)
         } else if UserDefaults.standard.data(forKey: Constants.UserDefaults.currentUser) != nil {
