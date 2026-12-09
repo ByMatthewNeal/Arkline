@@ -941,47 +941,21 @@ struct HomeAISummaryWidget: View {
         "Next update \(nextUpdatePhrase())"
     }
 
-    /// Human phrase for when the next briefing lands, from the fixed schedule
-    /// (per the live crons — Mon–Fri 10 AM after open + 5 PM after close,
-    /// Saturday 12 PM, Sunday 7 PM — all ET).
+    /// Human phrase for when the next briefing lands.
+    /// Schedule: 7:00 AM ET and 9:00 PM ET every day.
     /// Shared by the footer label and the stale-briefing greeting.
     private func nextUpdatePhrase() -> String {
         let now = Date()
         var estCal = Calendar(identifier: .gregorian)
         estCal.timeZone = TimeZone(identifier: "America/New_York") ?? .gmt
-        let weekday = estCal.component(.weekday, from: now) // 1=Sun, 7=Sat
         let estHour = estCal.component(.hour, from: now)
 
-        // Determine next update purely from current time, not the (possibly stale) slot
-        switch weekday {
-        case 7: // Saturday
-            if estHour < 12 {
-                return "at 12:00 PM ET"
-            } else {
-                return "Sunday at 7:00 PM ET"
-            }
-        case 1: // Sunday
-            if estHour < 19 {
-                return "this evening at 7:00 PM ET"
-            } else {
-                return "Monday at 10:00 AM ET"
-            }
-        case 6: // Friday
-            if estHour < 10 {
-                return "at 10:00 AM ET"
-            } else if estHour < 17 {
-                return "at 5:00 PM ET"
-            } else {
-                return "Saturday at 12:00 PM ET"
-            }
-        default: // Mon-Thu
-            if estHour < 10 {
-                return "at 10:00 AM ET"
-            } else if estHour < 17 {
-                return "at 5:00 PM ET"
-            } else {
-                return "tomorrow at 10:00 AM ET"
-            }
+        if estHour < 7 {
+            return "at 7:00 AM ET"
+        } else if estHour < 21 {
+            return "this evening at 9:00 PM ET"
+        } else {
+            return "tomorrow at 7:00 AM ET"
         }
     }
 
