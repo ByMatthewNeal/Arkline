@@ -262,6 +262,17 @@ Deno.serve(async (req) => {
       if (e.forecast != null && e.forecast !== "") parts.push(`Forecast: ${e.forecast}`)
       if (e.previous != null && e.previous !== "") parts.push(`Previous: ${e.previous}`)
       if (e.beatMiss) parts.push(String(e.beatMiss))
+      // For rate decisions: explicitly state direction so Claude can't misread it
+      if (
+        e.title != null &&
+        /interest rate|fed rate|rate decision/i.test(String(e.title)) &&
+        e.actual != null && e.previous != null
+      ) {
+        const change = Math.round((Number(e.actual) - Number(e.previous)) * 10000) / 100 // in bps
+        if (change > 0) parts.push(`+${change}bps HIKE`)
+        else if (change < 0) parts.push(`${change}bps CUT`)
+        else parts.push(`HOLD — no change`)
+      }
       if (parts.length) line += ` — ${parts.join(", ")}`
       return line
     })
